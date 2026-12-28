@@ -327,6 +327,53 @@ export function gallerySort(channels, watched) {
 }
 
 // ---------------------------------------------------------------------------
+// staying up to date — an installed iPad app is resumed from memory for weeks
+// and never reloads by itself, so it has to look for new videos and new code.
+
+const REFRESH_MS = 60 * 60 * 1000 // for an app left open all day
+
+/** Counter that goes up each time the app returns to the screen, and hourly while it stays there. */
+export function useRefreshTick() {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const bump = () => {
+      if (document.visibilityState === 'visible') setTick(t => t + 1)
+    }
+    const interval = setInterval(bump, REFRESH_MS)
+    document.addEventListener('visibilitychange', bump)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', bump)
+    }
+  }, [])
+  return tick
+}
+
+const entryScript = html => html.match(/<script[^>]*\ssrc="([^"]+)"/)?.[1]
+const RELOADED_KEY = 'tinytube:reloadedAt'
+const RELOAD_GAP_MS = 15 * 60 * 1000 // GitHub Pages may serve a stale index.html for 10 min
+
+/**
+ * Reload when the live index.html points at a different (content-hashed) entry
+ * script than the running page. Reloads are spaced out so a stale CDN copy
+ * can't cause a reload loop.
+ */
+export async function reloadIfOutdated(isIdle = () => true, reload = () => location.reload()) {
+  const running = document.querySelector('script[type="module"][src]')?.getAttribute('src')
+  if (!running) return
+  try {
+    const resp = await fetch(import.meta.env.BASE_URL, { cache: 'no-store' })
+    const live = resp.ok && entryScript(await resp.text())
+    const justTried = Date.now() - Number(sessionStorage.getItem(RELOADED_KEY)) < RELOAD_GAP_MS
+    if (!live || live === running || justTried || !isIdle()) return
+    sessionStorage.setItem(RELOADED_KEY, Date.now())
+    reload()
+  } catch {
+    /* offline — the next refresh tries again */
+  }
+}
+
+// ---------------------------------------------------------------------------
 // useVideos
 
 /**
@@ -334,20 +381,25 @@ export function gallerySort(channels, watched) {
  * settings (age range, hidden), merged with parent-added channels whose
  * videos are fetched via the Data API (cache-first).
  */
-export function useVideos(settings) {
+export function useVideos(settings, refreshTick = 0) {
   const [db, setDb] = useState(null)
   const [error, setError] = useState(null)
   const [customVideosById, setCustomVideosById] = useState({})
 
   useEffect(() => {
-    fetch(import.meta.env.BASE_URL + 'videos.json')
+    // no-cache = always revalidate; cheap (304) when nothing changed
+    fetch(import.meta.env.BASE_URL + 'videos.json', { cache: 'no-cache' })
       .then(r => {
         if (!r.ok) throw new Error(`videos.json: HTTP ${r.status}`)
         return r.json()
       })
-      .then(setDb)
+      .then(next => {
+        setError(null)
+        // same data -> same object, so the gallery doesn't re-sort for nothing
+        setDb(prev => (prev && prev.generated_at === next.generated_at ? prev : next))
+      })
       .catch(setError)
-  }, [])
+  }, [refreshTick])
 
   const { apiKey, customChannels } = settings
   useEffect(() => {
@@ -362,12 +414,12 @@ export function useVideos(settings) {
     return () => {
       cancelled = true
     }
-  }, [apiKey, customChannels])
+  }, [apiKey, customChannels, refreshTick])
 
   const channels = useMemo(
     () => (db ? mergeChannels(db, customVideosById, settings) : null),
     [db, customVideosById, settings],
   )
 
-  return { db, channels, error }
+  return { db, channels, error: db ? null : error } // a failed refresh keeps the videos we have
 }

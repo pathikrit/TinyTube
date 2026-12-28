@@ -160,4 +160,14 @@ describe('progress persistence', () => {
     act(() => yt.onStateChange({ data: PAUSED }))
     expect(watchStore.saveProgress).toHaveBeenLastCalledWith(video.id, 12, 100)
   })
+  // regression: installed iPad apps drop PLAYING events, leaving the big play
+  // button sitting on top of a running video
+  it('notices playback even when the state event never arrives', () => {
+    renderPlayer()
+    const player = { ...fakePlayer(), getPlayerState: () => PLAYING }
+    act(() => yt.onReady({ target: player }))
+    expect(screen.getByLabelText('Play')).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1000))
+    expect(screen.queryByLabelText('Play')).toBeNull()
+  })
 })

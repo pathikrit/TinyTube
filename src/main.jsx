@@ -5,7 +5,9 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import 'bootstrap/dist/css/bootstrap.min.css'
 import './styles.css'
-import { useSettings, useVideos, useWatchStore, verify, isBiometricAvailable } from './lib.js'
+import {
+  useSettings, useVideos, useWatchStore, useRefreshTick, reloadIfOutdated, verify, isBiometricAvailable,
+} from './lib.js'
 import Gallery from './gallery.jsx'
 import PlayerView from './player.jsx'
 import Settings from './settings.jsx'
@@ -13,14 +15,18 @@ import { EnrollGate, MathGate } from './landing.jsx'
 
 export default function App() {
   const store = useSettings()
-  const { db, channels, error } = useVideos(store.settings)
+  const refreshTick = useRefreshTick()
+  const { db, channels, error } = useVideos(store.settings, refreshTick)
   const watchStore = useWatchStore()
   const [current, setCurrent] = useState(null) // video being played, or null
   const [view, setView] = useState('gallery') // 'gallery' | 'gate' | 'settings'
   const [biometric, setBiometric] = useState(null) // null = still checking
   const [fullscreenActive, setFullscreenActive] = useState(() => !!document.fullscreenElement)
   const videoFullscreen = useRef(null) // fullscreen promise owned by the player
-  const fullscreenSupported = !!document.fullscreenEnabled
+  // The installed app already fills the screen; fullscreen there only makes
+  // iPadOS draw its own X button on top of ours.
+  const installed = !!window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true
+  const fullscreenSupported = !installed && !!document.fullscreenEnabled
     && typeof document.documentElement.requestFullscreen === 'function'
 
   const enterFullscreen = useCallback(() => {
@@ -56,6 +62,15 @@ export default function App() {
       if (entered) exitFullscreen()
     })
   }, [exitFullscreen])
+
+  // new app version: only swap it in on the gallery, never mid-video or over
+  // a parent's unsaved settings
+  const idle = !current && view === 'gallery'
+  const idleRef = useRef(idle)
+  idleRef.current = idle
+  useEffect(() => {
+    if (idle) reloadIfOutdated(() => idleRef.current)
+  }, [idle, refreshTick])
 
   useEffect(() => {
     isBiometricAvailable().then(setBiometric)

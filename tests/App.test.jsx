@@ -183,4 +183,34 @@ describe('fullscreen toolbar', () => {
     await screen.findByLabelText('Parents')
     expect(screen.queryByLabelText('Enter fullscreen')).toBeNull()
   })
+  it('never uses fullscreen in the installed app, where iPadOS would cover our buttons', async () => {
+    const fullscreen = mockFullscreen()
+    vi.stubGlobal('matchMedia', q => ({ matches: q === '(display-mode: standalone)' }))
+    try {
+      render(<App />)
+      fireEvent.click(await screen.findByText('Vid'))
+      expect(await screen.findByTestId('yt-stub')).toBeTruthy()
+      expect(fullscreen.request).not.toHaveBeenCalled()
+    } finally {
+      vi.stubGlobal('matchMedia', undefined)
+    }
+  })
+})
+
+it('picks up new videos when the app returns to the screen, and survives a failed refresh', async () => {
+  render(<App />)
+  await screen.findByText('Vid')
+  const newer = structuredClone(db)
+  newer.generated_at = 'y'
+  newer.channels[0].videos.push({ id: 'v2', title: 'Brand new', duration: 10, thumbnail: 't.jpg' })
+  fetch.mockImplementation(async () => ({ ok: true, json: async () => newer }))
+  fireEvent(document, new Event('visibilitychange'))
+  await screen.findByText('Brand new')
+
+  fetch.mockImplementation(async () => { throw new Error('offline') })
+  const calls = fetch.mock.calls.length
+  fireEvent(document, new Event('visibilitychange'))
+  await waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(calls))
+  await new Promise(r => setTimeout(r))
+  expect(screen.getByText('Brand new')).toBeTruthy()
 })

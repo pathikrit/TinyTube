@@ -30,14 +30,16 @@ export default function PlayerView({ video, watchStore, onExit }) {
 
   return (
     <div className="player-view d-flex flex-column">
-      <nav className="player-topbar d-flex align-items-center gap-3 px-2">
-        <button type="button" className="btn btn-ctl btn-ctl-sm" aria-label="Back" onClick={onExit}>
-          <i className="fa-sharp-duotone fa-regular fa-arrow-left" />
-        </button>
-        <span className="fs-5 fw-bold">
+      <nav className="player-topbar d-flex align-items-center gap-3">
+        <span className="fs-5 fw-bold me-auto">
           <i className="fa-duotone fa-regular fa-tv-retro me-2 text-danger" />
           TinyTube
         </span>
+        {/* on the right because iPadOS draws its own buttons (window controls,
+            fullscreen X) over the top left corner */}
+        <button type="button" className="btn btn-ctl btn-ctl-sm" aria-label="Back" onClick={onExit}>
+          <i className="fa-sharp-duotone fa-regular fa-arrow-left" />
+        </button>
       </nav>
       <div className="player-stage position-relative flex-grow-1">
         <VideoPlayer
@@ -68,7 +70,7 @@ const OPTS = {
   },
 }
 
-const { ENDED, PLAYING, BUFFERING } = { ENDED: 0, PLAYING: 1, BUFFERING: 3 }
+const { ENDED, PLAYING, PAUSED, BUFFERING } = { ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3 }
 const RESUME_MIN = 10 // don't bother resuming the first seconds
 const RESUME_TAIL = 20 // ...or into the credits
 
@@ -81,6 +83,7 @@ export function VideoPlayer({ video, watchStore, onExit }) {
   const [showControls, setShowControls] = useState(true)
   const hideTimer = useRef(null)
   const lastSavedPos = useRef(0)
+  const stateHandler = useRef(null)
 
   const playing = playerState === PLAYING
   // don't flash the opaque overlay while buffering into playback
@@ -106,6 +109,10 @@ export function VideoPlayer({ video, watchStore, onExit }) {
       const pos = p.getCurrentTime() ?? 0
       setProgress({ pos, dur: p.getDuration() ?? 0 })
       if (pos - lastSavedPos.current >= 5) save()
+      // installed iPad apps drop state events, which left the play button
+      // sitting on top of a running video — so ask the player as well
+      const state = p.getPlayerState?.()
+      if ([ENDED, PLAYING, PAUSED].includes(state)) stateHandler.current(state)
     }, 1000)
     const onHide = () => save()
     document.addEventListener('visibilitychange', onHide)
@@ -136,15 +143,17 @@ export function VideoPlayer({ video, watchStore, onExit }) {
     pokeControls()
   }
 
-  const onStateChange = e => {
-    setPlayerState(e.data)
-    if (e.data === ENDED) {
+  const onState = state => {
+    if (state === playerState) return
+    setPlayerState(state)
+    if (state === ENDED) {
       watchStore.markCompleted(video.id)
       onExit()
-    } else if (e.data !== PLAYING && e.data !== BUFFERING) {
+    } else if (state !== PLAYING && state !== BUFFERING) {
       save()
     }
   }
+  stateHandler.current = onState
 
   const onError = e => {
     console.error(`YouTube player error ${e.data} for video ${video.id}`)
@@ -171,7 +180,7 @@ export function VideoPlayer({ video, watchStore, onExit }) {
         className="yt-frame"
         iframeClassName="yt-iframe"
         onReady={onReady}
-        onStateChange={onStateChange}
+        onStateChange={e => onState(e.data)}
         onError={onError}
       />
       <TouchShield onTap={() => (showControls ? setShowControls(false) : pokeControls())} />
@@ -179,7 +188,11 @@ export function VideoPlayer({ video, watchStore, onExit }) {
       {error === null && !ready && <LoadingOverlay video={video} />}
       {error === null && ready && !active && <PausedOverlay video={video} onPlay={togglePlay} />}
       {(showControls || (ready && !active)) && (
-        <ControlsBar playing={playing} progress={progress} onTogglePlay={togglePlay} />
+        <ControlsBar
+          playing={playing}
+          progress={progress}
+          onTogglePlay={ready && !active ? null : togglePlay} // paused: the big play button is enough
+        />
       )}
     </div>
   )
@@ -187,10 +200,12 @@ export function VideoPlayer({ video, watchStore, onExit }) {
 
 /**
  * Transparent layer over the whole iframe: every touch lands here instead of
- * on YouTube's UI. A tap only toggles our own controls.
+ * on YouTube's UI. A tap only toggles our own controls. onClick, not
+ * onPointerUp: that revealed the controls mid-tap, so the same tap could go on
+ * to press the pause button that had just appeared under the finger.
  */
 function TouchShield({ onTap }) {
-  return <div className="touch-shield" onPointerUp={onTap} />
+  return <div className="touch-shield" onClick={onTap} />
 }
 
 function fmt(seconds) {
@@ -209,9 +224,11 @@ function ControlsBar({ playing, progress, onTogglePlay }) {
       </div>
       <div className="d-flex align-items-center gap-3">
         <span className="text-white-50 small">{fmt(progress.pos)} / {fmt(progress.dur)}</span>
-        <button type="button" className="btn btn-ctl ms-auto" onClick={onTogglePlay} aria-label="Play or pause">
-          <i className={`fa-sharp-duotone fa-regular ${playing ? 'fa-pause' : 'fa-play'}`} />
-        </button>
+        {onTogglePlay && (
+          <button type="button" className="btn btn-ctl ms-auto" onClick={onTogglePlay} aria-label="Play or pause">
+            <i className={`fa-sharp-duotone fa-regular ${playing ? 'fa-pause' : 'fa-play'}`} />
+          </button>
+        )}
       </div>
     </div>
   )
